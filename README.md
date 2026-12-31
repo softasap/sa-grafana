@@ -2,7 +2,7 @@ sa-grafana
 ==========
 
 
-[![Build Status](https://travis-ci.org/softasap/sa-grafana.svg?branch=master)](https://travis-ci.org/softasap/sa-grafana)
+[![CI](https://github.com/softasap/sa-grafana/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/softasap/sa-grafana/actions/workflows/ci.yml)
 
 
 Usage:
@@ -73,31 +73,29 @@ Wrapping into subfolder:
 Installing on Debian / Ubuntu
 ----------------------------------
 
-Install Stable
+The role adds the official Graf Labs APT repository (current official
+endpoint `https://apt.grafana.com stable main`, signing key dearmored into
+`/etc/apt/keyrings/grafana-archive-keyring.gpg`) and installs the `grafana`
+package from the `stable` suite — the legacy retired
+`packages.grafana.com/oss/deb` / packagecloud paths are no longer used.
+
+APT Repository (manual equivalent)
 ----------------------------------
 
+Add the following line to your /etc/apt/sources.list.d/grafana.list file.
 ```bash
-$ wget https://grafanarel.s3.amazonaws.com/builds/grafana_3.1.1-1470047149_amd64.deb
-$ sudo apt-get install -y adduser libfontconfig
-$ sudo dpkg -i grafana_3.1.1-1470047149_amd64.deb
+deb [signed-by=/etc/apt/keyrings/grafana-archive-keyring.gpg] https://apt.grafana.com stable main
+```
+Use the above line even if you are on Ubuntu or another Debian version. There is also a `beta` suite if you want beta or release candidates.
+
+```bash
+deb [signed-by=/etc/apt/keyrings/grafana-archive-keyring.gpg] https://apt.grafana.com beta main
 ```
 
-APT Repository
-----------------------------------
-
-Add the following line to your /etc/apt/sources.list file.
-```bash
-deb https://packagecloud.io/grafana/stable/debian/ wheezy main
-```
-Use the above line even if you are on Ubuntu or another Debian version. There is also a testing repository if you want beta or release candidates.
+Then add the signing key. This allows you to install signed packages.
 
 ```bash
-deb https://packagecloud.io/grafana/testing/debian/ wheezy main
-```
-Then add the Package Cloud key. This allows you to install signed packages.
-
-```bash
-$ curl https://packagecloud.io/gpg.key | sudo apt-key add -
+$ wget -q -O - https://apt.grafana.com/gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/grafana-archive-keyring.gpg > /dev/null
 ```
 Update your Apt repositories and install Grafana
 
@@ -111,6 +109,30 @@ On some older versions of Ubuntu and Debian you may need to install the apt-tran
 ```bash
 $ sudo apt-get install -y apt-transport-https
 ```
+
+Installing on RHEL / CentOS
+----------------------------------
+
+The role imports the official signing key and drops
+`/etc/yum.repos.d/grafana.repo` pointing at the current official RPM
+endpoint `https://rpm.grafana.com` (replacing the retired
+`packages.grafana.com/oss/rpm` baseurl), then installs the `grafana`
+package.
+
+Installing on Alpine Linux
+----------------------------------
+
+grafana is packaged in the alpine `community` repository — the role
+installs the distro package (openrc service `grafana`, config
+`/etc/grafana.ini`). There is no official Grafana apk repository.
+
+Version policy
+----------------------------------
+
+The role tracks the official repos (apt.grafana.com / rpm.grafana.com
+`stable` suite, alpine `community`) instead of pinning a version —
+upgrades ride the tracked suite. The `stable` suite resolves to grafana
+13.4.x as of December 2026 (upstream latest 13.4.1, 2026-12-22).
 
 Package details
 ----------------------------------
@@ -187,7 +209,35 @@ Ideas for Tools
 SHELL: https://github.com/hagen1778/grafana-import-export
 PYTHON: https://github.com/m110/grafcli  
 
+Dashboard import/export tooling
+----------------------------------
 
+With `option_grafana_tools: true` (default) the role installs `jq` and
+templates two helper scripts into `grafana_tools_dir` (default
+`/opt/grafana_tools`): `export` (pulls dashboards and datasources through
+the API for `grafana_organization` using `grafana_api_key` at
+`grafana_endpoint`) and `import` (re-uploads exported JSON back).
+Credentials default to placeholders — set `grafana_api_key` before use.
+
+Testing
+----------------------------------
+
+Two molecule scenarios (Poetry environment, `poetry run molecule ...`):
+
+* `default` — libvirt matrix: `generic/rocky9`, `cloud-image/ubuntu-24.04`,
+  `debian/trixie64`, `generic/alpine319`. Verifier asserts package,
+  service running+enabled (systemd / openrc), listener on 3000, the
+  `/api/health` endpoint answering `"database": "ok"`, installed version
+  and templated `grafana.ini` settings.
+* `docker` — CI-friendly Ubuntu containers
+  (geerlingguy systemd images, safe cgroup-v2 recipe). Same verifier
+  surface minus openrc.
+
+Select the role under test with `MOLECULE_TEST_ROLE` (defaults to
+`sa-grafana`), e.g. from a consumer checkout:
+`MOLECULE_TEST_ROLE=sa-grafana poetry run molecule test -s default`.
+
+Molecule installation notes live in `molecule/default/INSTALL.rst`.
 
 Usage with ansible galaxy workflow
 ----------------------------------

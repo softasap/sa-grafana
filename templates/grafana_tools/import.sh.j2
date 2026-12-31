@@ -3,9 +3,10 @@
 ORGS=(
 "{{grafana_organization}}:{{grafana_api_key}}"
 )
-HOST="http://localhost:3000"
+HOST="{{grafana_endpoint}}"
 FILE_DIR=./export
 
+{% raw %}
 import_file(){
         if ! [ -f "$1" ]
         then
@@ -71,3 +72,4 @@ if [[ -n "$1" ]]
                 done
 
 fi
+{% endraw %}

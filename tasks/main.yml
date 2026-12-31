@@ -1,6 +1,13 @@
 ---
 # tasks file for sa-grafana
-  - include_tasks: tasks_grafana.yml
 
-  - include_tasks: tasks_grafana.yml
-    when: option_grafana_tools
+- name: Grafana | Apply server tasks
+  ansible.builtin.include_tasks: tasks_grafana.yml
+  tags:
+    - grafana
+
+- name: Grafana | Apply dashboard tools tasks
+  ansible.builtin.include_tasks: tasks_grafana_tools.yml
+  when: option_grafana_tools | bool
+  tags:
+    - grafana

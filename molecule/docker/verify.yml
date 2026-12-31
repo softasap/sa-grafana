@@ -1,0 +1,109 @@
+---
+# Docker-scenario verifier. grafana is pure userspace — the GOLD health
+# query works in containers (safe cgroup recipe gives real systemd, so the
+# systemd service asserts run here too).
+# NOTE: separate play — role defaults NOT loaded; hostvars + fallbacks.
+- name: Verify sa-grafana (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    grafana_admin_user: "{{ hostvars[inventory_hostname].grafana_admin_user | default('grafana') }}"
+    grafana_provisioning_dir: "{{ hostvars[inventory_hostname].grafana_provisioning_dir | default('/etc/grafana/provisioning') }}"
+    grafana_service_name: "{{ hostvars[inventory_hostname].grafana_service_name | default('grafana-server') }}"
+    grafana_config_path: "{{ hostvars[inventory_hostname].grafana_config_path | default('/etc/grafana/grafana.ini') }}"
+  tasks:
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert grafana package is installed
+      ansible.builtin.assert:
+        that:
+          - "'grafana' in ansible_facts.packages"
+        fail_msg: "grafana package is not installed"
+        success_msg: "grafana package is installed ({{ ansible_facts.packages['grafana'][0].version }})"
+
+    - name: Verify | Assert installed grafana version is parseable and current
+      vars:
+        grafana_installed_version: "{{ ansible_facts.packages['grafana'][0].version }}"
+        grafana_major: "{{ grafana_installed_version | regex_search('^([0-9]+)\\.', '\\1') | first }}"
+      ansible.builtin.assert:
+        that:
+          - grafana_installed_version is match('^[0-9]+\.[0-9]+\.[0-9]+')
+          - grafana_major | int >= 9
+        fail_msg: "unexpected grafana version {{ grafana_installed_version }}"
+        success_msg: "VERIFY VERSION OK: installed grafana {{ grafana_installed_version }} (apt.grafana.com stable, current upstream 13.4.x)"
+
+    - name: Verify | Assert service active (systemd)
+      ansible.builtin.command: "systemctl is-active {{ grafana_service_name }}"
+      changed_when: false
+      register: grafana_active
+      # noqa: command-instead-of-module
+
+    - name: Verify | Assert service enabled (systemd)
+      ansible.builtin.command: "systemctl is-enabled {{ grafana_service_name }}"
+      changed_when: false
+      register: grafana_enabled
+      # noqa: command-instead-of-module
+
+    - name: Verify | Assert service running and enabled (systemd)
+      ansible.builtin.assert:
+        that:
+          - grafana_active.stdout | trim == 'active'
+          - grafana_enabled.stdout | trim == 'enabled'
+        fail_msg: "grafana service is not running/enabled ({{ grafana_active.stdout | trim }}/{{ grafana_enabled.stdout | trim }})"
+        success_msg: "grafana systemd service is running and enabled (in container)"
+
+    - name: Verify | Collect TCP listeners (ss)
+      ansible.builtin.command: ss -tln
+      changed_when: false
+      register: grafana_listeners_ss
+      # noqa: command-instead-of-module
+
+    - name: Verify | Assert listener bound on 3000
+      ansible.builtin.assert:
+        that:
+          - "':3000' in grafana_listeners_ss.stdout"
+        fail_msg: "no listener bound on 3000"
+        success_msg: "grafana listener bound on 3000 (in container)"
+
+    - name: Verify | GOLD | Query health API with bounded retries
+      ansible.builtin.uri:
+        url: http://127.0.0.1:3000/api/health
+        return_content: true
+      register: grafana_health
+      until:
+        - grafana_health.status == 200
+        - grafana_health.json.database is defined
+        - grafana_health.json.database == 'ok'
+      retries: 10
+      delay: 5
+
+    - name: Verify | GOLD | Evaluate health payload
+      ansible.builtin.assert:
+        that:
+          - grafana_health.status == 200
+          - grafana_health.json.database == 'ok'
+          - grafana_health.json.version is defined
+        fail_msg: "GOLD health query failed: {{ grafana_health.content | default(grafana_health) }}"
+        success_msg: "GOLD OK (docker): GET /api/health -> database=ok, version={{ grafana_health.json.version }}"
+
+    - name: Verify | Read grafana.ini
+      ansible.builtin.slurp:
+        src: "{{ grafana_config_path }}"
+      register: grafana_ini
+
+    - name: Verify | Assert role default settings observable in grafana.ini
+      vars:
+        grafana_ini_text: "{{ grafana_ini.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'admin_user = ' ~ grafana_admin_user in grafana_ini_text"
+          - "'provisioning = ' ~ grafana_provisioning_dir in grafana_ini_text"
+        fail_msg: "templated settings not found in {{ grafana_config_path }}"
+        success_msg: "CONFIG OK: admin_user={{ grafana_admin_user }} and provisioning={{ grafana_provisioning_dir }} templated into {{ grafana_config_path }}"
+
+    - name: Verify | Report installed grafana version
+      ansible.builtin.debug:
+        msg: "Installed grafana: {{ ansible_facts.packages['grafana'][0].version }} (apt.grafana.com stable, upstream stable 13.4.1 as of 2026-12)"

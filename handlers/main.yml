@@ -1,7 +1,11 @@
 ---
 # handlers file for sa-grafana
 
-  - name: restart grafana
-    service: name=grafana-server state=restarted enabled=yes
-    become: yes
-    when: docker_test is not defined
+- name: Grafana | Restart grafana
+  ansible.builtin.service:
+    name: "{{ grafana_service_name }}"
+    state: restarted
+    enabled: true
+  become: true
+  tags:
+    - grafana

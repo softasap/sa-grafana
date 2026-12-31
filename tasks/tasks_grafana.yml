@@ -1,110 +1,178 @@
 ---
-  - block:
-    - name: Grafana | Install python-pycurl
-      apt: pkg=apt-transport-https state=present
+# Version policy (AGENTS.md 2i): official grafana.com repos are the standard
+# source (grafana is NOT in Ubuntu/Debian main archives). Suite "stable" is
+# tracked, not pinned — the repo resolves to current upstream stable (13.4.x
+# as of 2026-12). Legacy packages.grafana.com/oss/* paths refreshed to the
+# current official endpoints apt.grafana.com / rpm.grafana.com.
+
+- name: Grafana | Install (Debian-based systems)
+  when: ansible_os_family == "Debian"
+  block:
+
+    - name: Grafana | Install repo prerequisites (apt)
+      ansible.builtin.package:
+        name:
+          - apt-transport-https
+          - gnupg
+          - ca-certificates
+          - python3-debian
+        state: present
       retries: 3
       delay: 15
       register: result
       until: result is not failed
-      become: yes
+      become: true
       tags:
         - grafana
 
-    - name: Grafana | Add GPG key to apt keyring
-      apt_key: url=https://packages.grafana.com/gpg.key  state=present
+    - name: Grafana | Fetch grafana signing key
+      ansible.builtin.get_url:
+        url: https://apt.grafana.com/gpg.key
+        dest: /tmp/grafana.gpg.key
+        mode: "0644"
       retries: 3
       register: result
       until: result is not failed
-      become: yes
+      become: true
       tags:
         - grafana
 
-    - name: Grafana | Add Debian apt repository
-      apt_repository: repo="deb https://packages.grafana.com/oss/deb stable main" state=present update_cache=yes
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
+    - name: Grafana | Dearmor grafana signing key into keyring
+      ansible.builtin.command:
+        cmd: gpg --dearmor --yes -o /etc/apt/keyrings/grafana-archive-keyring.gpg /tmp/grafana.gpg.key
+        creates: /etc/apt/keyrings/grafana-archive-keyring.gpg
+      become: true
       tags:
         - grafana
 
-    - name: Grafana | Install
-      apt: update-cache=yes pkg=grafana state=present
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - grafana
-    when: ansible_os_family == "Debian"
-
-  - block:
-
-    - name: Grafana | Yum repository
-      yum_repository:
+    - name: Grafana | Add official apt repository
+      ansible.builtin.deb822_repository:
         name: grafana
-        description: Grafana upstream yum repo
-        baseurl: "https://packages.grafana.com/oss/rpm"
-        gpgcheck: yes
-        gpgkey: "https://packages.grafana.com/gpg.key"
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
+        types:
+          - deb
+        uris:
+          - https://apt.grafana.com
+        suites:
+          - "{{ grafana_repo_suite }}"
+        components:
+          - main
+        signed_by: /etc/apt/keyrings/grafana-archive-keyring.gpg
+        state: present
+        enabled: true
+      become: true
       tags:
         - grafana
 
-    - name: Enable Import RPM key
-      rpm_key:
-        key: "https://packages.grafana.com/gpg.key"
+    - name: Grafana | Install (apt)
+      # unconditional update_cache: the repo was just added above, and
+      # cache_valid_time would (correctly) skip a refresh that pre_task
+      # already did BEFORE this repo existed -> "No package grafana".
+      # Named-package apt tasks stay idempotent (changed only on install).
+      ansible.builtin.apt:
+        update_cache: true
+        state: present
+        name: grafana
+      retries: 3
+      delay: 15
+      register: result
+      until: result is not failed
+      become: true
+      notify: Grafana | Restart grafana
+      tags:
+        - grafana
+
+- name: Grafana | Install (RPM-based systems)
+  when: ansible_os_family == "RedHat"
+  block:
+
+    - name: Grafana | Import official rpm signing key
+      ansible.builtin.rpm_key:
+        key: https://rpm.grafana.com/gpg.key
         state: present
       retries: 3
       register: result
       until: result is not failed
-      become: yes
+      become: true
       tags:
         - grafana
 
-    - name: Install packages
-      package:
+    - name: Grafana | Add official yum/dnf repository
+      ansible.builtin.yum_repository:
         name: grafana
+        description: Grafana official yum repository
+        baseurl: "https://rpm.grafana.com"
+        repo_gpgcheck: true
+        gpgcheck: true
+        gpgkey: "https://rpm.grafana.com/gpg.key"
+        enabled: true
         state: present
       retries: 3
       register: result
       until: result is not failed
-      become: yes
+      become: true
       tags:
         - grafana
 
-    when: ansible_distribution == 'CentOS' or ansible_distribution == 'Red Hat Enterprise Linux'
+    - name: Grafana | Install (yum/dnf)
+      ansible.builtin.package:
+        state: present
+        name: grafana
+      retries: 3
+      delay: 15
+      register: result
+      until: result is not failed
+      become: true
+      notify: Grafana | Restart grafana
+      tags:
+        - grafana
 
-  - name: Grafana | Patch basic settings /etc/grafana/grafana.ini
-    lineinfile:
-      dest: /etc/grafana/grafana.ini
-      regexp: "{{ item.regexp }}"
-      line: "{{ item.line }}"
-      insertafter: "{{ item.insertafter | default(omit) }}"
-    with_items: "{{ grafana_setup_properties | default([]) }}"
-    notify: restart grafana
-    become: yes
-    tags:
-     - grafana
+- name: Grafana | Install (Alpine Linux)
+  when: ansible_os_family == "Alpine"
+  block:
 
-  - name: Grafana | Patch сustom settings /etc/grafana/grafana.ini
-    lineinfile:
-      dest: /etc/grafana/grafana.ini
-      regexp: "{{ item.regexp }}"
-      line: "{{ item.line }}"
-      insertafter: "{{ item.insertafter | default(omit) }}"
-    with_items: "{{ grafana_properties | default([]) }}"
-    notify: restart grafana
-    become: yes
-    tags:
-     - grafana
+    - name: Grafana | Install (apk community repo)
+      community.general.apk:
+        update_cache: true
+        state: present
+        name: grafana
+      retries: 3
+      delay: 15
+      register: result
+      until: result is not failed
+      become: true
+      notify: Grafana | Restart grafana
+      tags:
+        - grafana
 
-  - name: Grafana | Restart
-    action: service name=grafana-server state=restarted enabled=yes
-    become: yes
-    when: docker_test is not defined
-    tags:
-      - grafana
+- name: Grafana | Patch basic settings
+  ansible.builtin.lineinfile:
+    dest: "{{ grafana_config_path }}"
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    insertafter: "{{ item.insertafter | default(omit) }}"
+  with_items: "{{ grafana_setup_properties | default([]) }}"
+  notify: Grafana | Restart grafana
+  become: true
+  tags:
+    - grafana
+
+- name: Grafana | Patch custom settings
+  ansible.builtin.lineinfile:
+    dest: "{{ grafana_config_path }}"
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    insertafter: "{{ item.insertafter | default(omit) }}"
+  with_items: "{{ grafana_properties | default([]) }}"
+  notify: Grafana | Restart grafana
+  become: true
+  tags:
+    - grafana
+
+- name: Grafana | Ensure service started and enabled
+  ansible.builtin.service:
+    name: "{{ grafana_service_name }}"
+    state: started
+    enabled: true
+  become: true
+  tags:
+    - grafana
