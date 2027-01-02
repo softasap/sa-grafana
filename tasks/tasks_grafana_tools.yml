@@ -1,26 +1,35 @@
 ---
-  - name: Grafana | Install jq dependency
-    package: name=jq state=installed
-    become: yes
-    tags:
-      - grafana
+# Fix of the legacy bug: tasks_grafana.yml was included twice and the tools
+# file was never reached. Tooling scripts template API credentials.
+- name: Grafana | Install jq dependency
+  ansible.builtin.package:
+    name: jq
+    state: present
+  become: true
+  tags:
+    - grafana
 
-  - name: Grafana | Tools dir
-    file: path="{{ grafana_tools_dir }}" state="directory"
-    become: yes
-    tags:
-      - grafana
+- name: Grafana | Create tools dir
+  ansible.builtin.file:
+    path: "{{ grafana_tools_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  tags:
+    - grafana
 
-  - name: Grafana | Template tools
-    template:
-      src: "{{ role_dir }}/templates/grafana_tools/{{ item }}.j2"
-      dest: "{{ grafana_tools_dir }}/{{ item }}"
-      owner: root
-      group: root
-      mode: "u=rwx,g=rx,o="
-    with_items:
-      - export
-      - import
-    become: yes
-    tags:
-      - grafana
+- name: Grafana | Template tools
+  ansible.builtin.template:
+    src: "{{ role_dir }}/templates/grafana_tools/{{ item }}.sh.j2"
+    dest: "{{ grafana_tools_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "u=rwx,g=rx,o="
+  with_items:
+    - export
+    - import
+  become: true
+  tags:
+    - grafana

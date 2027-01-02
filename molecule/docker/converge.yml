@@ -1,0 +1,31 @@
+---
+- name: Converge
+  hosts: all
+
+  pre_tasks:
+    - name: Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Set default facts
+      ansible.builtin.set_fact:
+        remote_ip_address: "{{ ansible_host }}"
+
+    # geerlingguy images ship empty apt lists — refresh before the role
+    # installs repo prerequisites. retries ride out early-boot dpkg locks.
+    - name: Refresh apt package lists
+      ansible.builtin.apt:
+        update_cache: true
+      become: true
+      retries: 5
+      delay: 30
+      register: apt_refresh
+      until: apt_refresh is not failed
+
+  tasks:
+    - name: Apply role under test
+      ansible.builtin.include_role:
+        name: "{{ role_under_test }}"
+      vars:
+        docker_test: true
+        preferred_python_version: "3"

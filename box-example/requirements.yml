@@ -1,0 +1,5 @@
+---
+- src: softasap.sa-nginx
+  name: sa-nginx
+- src: softasap.sa-grafana
+  name: sa-grafana

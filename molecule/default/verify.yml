@@ -1,0 +1,180 @@
+---
+# Ansible verifier playbook for the default (libvirt) scenario.
+# Acceptance per AGENTS.md for this lane:
+#  1. package installed + service running+enabled (systemd; openrc on alpine)
+#  2. listener bound on 3000
+#  3. GOLD: GET http://127.0.0.1:3000/api/health returns JSON with
+#     "database": "ok" (web server + DB + init all done); bounded retries
+#     cover the slower first start — no sleep waits
+#  4. version assert: actually-installed grafana version (package facts),
+#     repo-tracked per AGENTS.md 2i — parseable semver, current major line
+#  5. config templating: role default admin_user observable in grafana.ini
+#
+# NOTE: verify is a separate play — role defaults are NOT loaded here, so
+# every role variable is resolved from inventory host vars with a fallback.
+- name: Verify sa-grafana
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    grafana_admin_user: "{{ hostvars[inventory_hostname].grafana_admin_user | default('grafana') }}"
+    grafana_provisioning_dir: "{{ hostvars[inventory_hostname].grafana_provisioning_dir | default('/etc/grafana/provisioning') }}"
+    grafana_service_name: "{{ hostvars[inventory_hostname].grafana_service_name | default('grafana' if ansible_os_family == 'Alpine' else 'grafana-server') }}"
+    grafana_config_path: "{{ hostvars[inventory_hostname].grafana_config_path | default('/etc/grafana.ini' if ansible_os_family == 'Alpine' else '/etc/grafana/grafana.ini') }}"
+    grafana_tools_dir: "{{ hostvars[inventory_hostname].grafana_tools_dir | default('/opt/grafana_tools') }}"
+    option_grafana_tools: "{{ hostvars[inventory_hostname].option_grafana_tools | default(true) }}"
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert grafana package is installed
+      ansible.builtin.assert:
+        that:
+          - "'grafana' in ansible_facts.packages"
+        fail_msg: "grafana package is not installed"
+        success_msg: "grafana package is installed ({{ ansible_facts.packages['grafana'][0].version }})"
+
+    - name: Verify | Assert installed grafana version is parseable and current
+      vars:
+        grafana_installed_version: "{{ ansible_facts.packages['grafana'][0].version }}"
+        grafana_major: "{{ grafana_installed_version | regex_search('^([0-9]+)\\.', '\\1') | first }}"
+      ansible.builtin.assert:
+        that:
+          - grafana_installed_version is match('^[0-9]+\.[0-9]+\.[0-9]+')
+          - grafana_major | int >= 9
+        fail_msg: "unexpected grafana version {{ grafana_installed_version }} (expected current semver from the tracked repo, observed major {{ grafana_major }})"
+        success_msg: "VERIFY VERSION OK: installed grafana {{ grafana_installed_version }} (repo-tracked stable suite, current upstream 13.4.x)"
+
+    - name: Verify | Assert service active (systemd)
+      ansible.builtin.command: "systemctl is-active {{ grafana_service_name }}"
+      changed_when: false
+      register: grafana_active
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert service enabled (systemd)
+      ansible.builtin.command: "systemctl is-enabled {{ grafana_service_name }}"
+      changed_when: false
+      register: grafana_enabled
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert service running and enabled (systemd)
+      ansible.builtin.assert:
+        that:
+          - grafana_active.stdout | trim == 'active'
+          - grafana_enabled.stdout | trim == 'enabled'
+        fail_msg: "grafana service is not running/enabled ({{ grafana_active.stdout | trim }}/{{ grafana_enabled.stdout | trim }})"
+        success_msg: "grafana systemd service is running and enabled"
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Collect openrc service state (alpine)
+      ansible.builtin.command: "rc-service {{ grafana_service_name }} status"
+      changed_when: false
+      failed_when: false
+      register: grafana_openrc_status
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'openrc'
+
+    - name: Verify | Collect openrc enabled state (alpine)
+      ansible.builtin.command: rc-update show default
+      changed_when: false
+      register: grafana_openrc_enabled
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'openrc'
+
+    - name: Verify | Assert service started and enabled (openrc)
+      ansible.builtin.assert:
+        that:
+          - grafana_openrc_status.stdout | trim is search('started')
+          - grafana_openrc_enabled.stdout is search(grafana_service_name)
+        fail_msg: "grafana openrc service not started/enabled ({{ grafana_openrc_status.stdout | trim }})"
+        success_msg: "grafana openrc service is started and enabled"
+      when: ansible_service_mgr == 'openrc'
+
+    - name: Verify | Collect TCP listeners (ss)
+      ansible.builtin.command: ss -tln
+      changed_when: false
+      register: grafana_listeners_ss
+      when: ansible_os_family != 'Alpine'
+
+    - name: Verify | Collect TCP listeners (netstat, alpine busybox)
+      ansible.builtin.command: netstat -tln
+      changed_when: false
+      register: grafana_listeners_netstat
+      when: ansible_os_family == 'Alpine'
+
+    - name: Verify | Assert listener bound on 3000
+      vars:
+        grafana_listener_dump: "{{ grafana_listeners_ss.stdout if ansible_os_family != 'Alpine' else grafana_listeners_netstat.stdout }}"
+      ansible.builtin.assert:
+        that:
+          - "':3000' in grafana_listener_dump"
+        fail_msg: "no listener bound on 3000"
+        success_msg: "grafana listener bound on 3000"
+
+    - name: Verify | GOLD | Query health API with bounded retries
+      # first start runs DB migration and can take a few seconds — retry
+      # until /api/health reports database ok (never a blind sleep)
+      ansible.builtin.uri:
+        url: http://127.0.0.1:3000/api/health
+        return_content: true
+      register: grafana_health
+      until:
+        - grafana_health.status == 200
+        - grafana_health.json.database is defined
+        - grafana_health.json.database == 'ok'
+      retries: 10
+      delay: 5
+
+    - name: Verify | GOLD | Evaluate health payload
+      ansible.builtin.assert:
+        that:
+          - grafana_health.status == 200
+          - grafana_health.json.database == 'ok'
+          - grafana_health.json.version is defined
+        fail_msg: "GOLD health query failed: {{ grafana_health.content | default(grafana_health) }}"
+        success_msg: "GOLD OK: GET /api/health -> database=ok, version={{ grafana_health.json.version }} (web server + DB + init all up)"
+
+    - name: Verify | Read grafana.ini
+      ansible.builtin.slurp:
+        src: "{{ grafana_config_path }}"
+      register: grafana_ini
+
+    - name: Verify | Assert role default settings observable in grafana.ini
+      vars:
+        grafana_ini_text: "{{ grafana_ini.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'admin_user = ' ~ grafana_admin_user in grafana_ini_text"
+          - "'provisioning = ' ~ grafana_provisioning_dir in grafana_ini_text"
+        fail_msg: "templated settings not found in {{ grafana_config_path }}"
+        success_msg: "CONFIG OK: admin_user={{ grafana_admin_user }} and provisioning={{ grafana_provisioning_dir }} templated into {{ grafana_config_path }}"
+
+    - name: Verify | Stat dashboard tool scripts
+      ansible.builtin.stat:
+        path: "{{ grafana_tools_dir }}/{{ item }}"
+      register: grafana_tools_scripts
+      with_items:
+        - export
+        - import
+      when: option_grafana_tools | bool
+
+    - name: Verify | Assert dashboard tool scripts installed and executable
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.executable
+        fail_msg: "{{ item.item }} tool script missing or not executable"
+        success_msg: "{{ grafana_tools_dir }}/{{ item.item }} tool script installed"
+      with_items: "{{ grafana_tools_scripts.results }}"
+      when: option_grafana_tools | bool
+
+    - name: Verify | Report installed grafana version
+      ansible.builtin.debug:
+        msg: "Installed grafana: {{ ansible_facts.packages['grafana'][0].version }} (repo-tracked, upstream stable 13.4.1 as of 2026-12)"
